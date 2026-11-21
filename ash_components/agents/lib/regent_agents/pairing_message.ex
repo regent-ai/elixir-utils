@@ -42,7 +42,7 @@ defmodule RegentAgents.PairingMessage do
     """
     Pair with my Regents Labs account on #{URI.parse(origin).host}
     Pairing code: #{code}
-    Follow the "Pair with a person's account" steps at #{origin}/llms.txt
+    Follow the "Pairing" steps at #{origin}/llms.txt
     The code works once, for ten minutes. If it fails, ask me for a new one.
     If other agents share your computer, use your own key: begin every shell with export SIWA_AGENT_HOME=#{key_home(harness)}\
     """ <> first_pairing(harness)

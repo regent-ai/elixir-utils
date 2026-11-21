@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- The pairing message sends the agent to the "Pairing" steps of the site's
+  `/llms.txt`, the heading every site's guide carries (21 Nov 2026).
+
 - The tests and their database are gone (19 Nov 2026). `mix check` runs in dev
   against `RegentAgents.Repo` in `dev/`, which no `:prod` build compiles, and
   compiles with warnings as errors and checks unused locks, formatting, Credo and the
