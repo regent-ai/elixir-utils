@@ -4,6 +4,7 @@ All notable changes to `siwa` should be recorded here.
 
 ## Unreleased
 
+- **SIWA v3 Stage 1 (additive post-quantum library modules):** Added `Siwa.PostQuantum` (native OTP 29 FIPS 204 `ML-DSA-65` keygen/signing/verification with zero `liboqs`), `Siwa.AlgorithmPolicy` (monotonic `ecc_only < hybrid_both < pq_only` policy ordering, `alg_version`, `deprecated_after` warning headers, automatic `retired_after` fail-closed refusal, and downgrade rejection), `Siwa.HybridRequestAuth` (RFC 9421 `sig1` + `sig2` dual-signature and `pq_only` request signing/verification with replay binding), and `Siwa.ContractV3` (v3 contract definition kept separate from v2 `Siwa.Contract` until Stage 2/3 cutover).
 - The tests and the frozen cases in `siwa-elixir/fixtures` are gone (19 Nov 2026).
   `siwa/contract` stays: `mix check` in `siwa/siwa-elixir` compiles with warnings as
   errors, checks formatting and the usage rules, and that `siwa/contract` matches the
