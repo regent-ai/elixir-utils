@@ -565,11 +565,17 @@ defmodule Siwa.HybridRequestAuth do
   defp parse_signatures(_), do: {:error, :invalid_signature_header}
 
   defp check_header_size_budget(headers) do
-    sig = Map.get(headers, @sig_header, "")
-    inp = Map.get(headers, @sig_input_header, "")
+    forwarded = [@body_component | ContractV3.forwarded_headers()]
 
-    if byte_size(sig) <= ContractV3.max_combined_header_bytes() and
-         byte_size(inp) <= ContractV3.max_combined_header_bytes() do
+    total_bytes =
+      Enum.reduce(forwarded, 0, fn name, acc ->
+        case Map.get(headers, name) do
+          val when is_binary(val) -> acc + byte_size(val)
+          _ -> acc
+        end
+      end)
+
+    if total_bytes <= ContractV3.max_combined_header_bytes() do
       :ok
     else
       {:error, :invalid_signature_header}
