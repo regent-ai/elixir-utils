@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `RegentAgents.Harness` adds `antigravity` ("Antigravity") to both `values/0`
+  and `featured/0` (now eleven featured agents) so Antigravity appears directly
+  in the pairing box alongside Claude Code and Codex (6 Dec 2026).
+
 - The pairing message sends the agent to the "Pairing" steps of the site's
   `/llms.txt`, the heading every site's guide carries (21 Nov 2026).
 
