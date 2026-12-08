@@ -2,9 +2,14 @@
 
 Follow the workspace `regent-workflow` (Pairing or Claude-only mode); no ticket tracker.
 
-This repo owns shared Elixir utilities used by Regent products. Each package keeps its own `mix.exs`, version, and checks. Apps use the packages from a local checkout as path dependencies.
+This repo owns shared Elixir utilities consumed by the unified [`regents-ai/regents`](https://github.com/regents-ai/regents) monorepo ([`regents.sh`](https://regents.sh) — anchored by flagship **[Regents Cloak](https://regents.sh/cloak)** and **[Techtree](https://regents.sh/techtree)** alongside Keyfleet, Autolaunch, Patchbay, and [Regents Mobile iOS](https://regents.sh/ios)), standalone [`ash-template`](https://github.com/regents-ai/ash-template), and `siwa-server`. Each package keeps its own `mix.exs`, version, and checks. Apps consume packages as pinned sparse Git dependencies or from a local checkout as path dependencies.
 
-`ash_components/` (agents, identity, payments) is owned by the ash-template lane and merges through this repo's integrator; see `ash_components/AGENTS.md`.
+`ash_components/` (`agents`, `identity`, `payments`) is owned by the ash-template lane and merges through this repo's integrator; see [`ash_components/AGENTS.md`](ash_components/AGENTS.md). Key recent additions across packages:
+
+- `ash_components/agents` (`regent_agents`): `RegentAgents.Harness` includes `antigravity` ("Antigravity") in `values/0` and the 11-agent `featured/0` pairing list (`3ac4bb5`).
+- `credo_ash`: includes concurrency and LiveView safety checks `CRA1008`–`CRA1013` (`f47368c`).
+- `siwa`: includes additive SIWA v3 ML-DSA-65, algorithm expiry, and hybrid request verification with a 16 KB combined forwarded-header budget (`8780e39`, `02a7a97`).
+- `ens` (`ens_elixir`): handles ENS reads, ENSIP-25 verification, and ERC-8004 link planning. Base `.base.eth` Basename resolution lives in `regents-ai/regents` core (`Regents.Chain.NameResolver`), not in this repo.
 
 ## Core Rules
 
