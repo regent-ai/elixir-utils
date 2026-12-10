@@ -101,7 +101,7 @@ defmodule Siwa.AgentAuthPlug do
   @behaviour Plug
 
   alias Siwa.AgentAuthPlug.Leases
-  alias Siwa.Contract
+  alias Siwa.{Contract, ContractV3}
 
   defmodule Client do
     @moduledoc """
@@ -163,7 +163,7 @@ defmodule Siwa.AgentAuthPlug do
   @doc "Whether the request carries any signed agent header, telling an agent's request from a person's."
   @spec signed_request?(Plug.Conn.t()) :: boolean()
   def signed_request?(conn) do
-    forwarded = Contract.forwarded_headers()
+    forwarded = ContractV3.forwarded_headers()
     Enum.any?(conn.req_headers, fn {name, _value} -> String.downcase(name) in forwarded end)
   end
 
@@ -173,7 +173,7 @@ defmodule Siwa.AgentAuthPlug do
     names = Enum.map(conn.req_headers, fn {name, _value} -> String.downcase(name) end)
     repeats = names -- Enum.uniq(names)
 
-    if Enum.any?(repeats, &(&1 in Contract.forwarded_headers())),
+    if Enum.any?(repeats, &(&1 in ContractV3.forwarded_headers())),
       do: {:error, %{reason: :duplicate_proof, source: :siwa_plug}},
       else: :ok
   end
@@ -391,7 +391,7 @@ defmodule Siwa.AgentAuthPlug do
   end
 
   defp lease_deny_meta(reason) do
-    {status, code, message} = Contract.refusal(reason)
+    {status, code, message} = ContractV3.refusal(reason)
 
     %{
       reason: :"siwa_http_#{status}",
@@ -441,7 +441,7 @@ defmodule Siwa.AgentAuthPlug do
       "method" => conn.method,
       "path" => signed_path(conn),
       "authority" => Contract.authority(conn),
-      "headers" => Map.take(headers, Contract.forwarded_headers())
+      "headers" => Map.take(headers, ContractV3.forwarded_headers())
     }
 
     if body_digest, do: Map.put(payload, "body_digest", body_digest), else: payload
