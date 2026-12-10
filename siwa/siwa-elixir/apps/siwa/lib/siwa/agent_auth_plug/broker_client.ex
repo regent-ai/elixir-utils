@@ -12,6 +12,7 @@ defmodule Siwa.AgentAuthPlug.BrokerClient do
     * `:http` — HTTP module as described above (required)
     * `:base_url` — broker base URL; a trailing `/` is trimmed (required)
     * `:audience` — value for the `x-siwa-audience` header (required)
+    * `:server_key` — optional site verification key sent as `authorization: Bearer <key>`
     * `:connect_timeout_ms` — optional connect timeout
     * `:receive_timeout_ms` — optional receive timeout
 
@@ -25,12 +26,16 @@ defmodule Siwa.AgentAuthPlug.BrokerClient do
     http = Keyword.fetch!(opts, :http)
     base_url = opts |> Keyword.fetch!(:base_url) |> String.trim_trailing("/")
 
+    headers =
+      [{"x-siwa-audience", Keyword.fetch!(opts, :audience)}]
+      |> put_authorization(Keyword.get(opts, :server_key))
+
     request_opts =
       [
         method: :post,
         url: base_url <> Siwa.AgentAuthPlug.http_verify_path(),
         json: payload,
-        headers: [{"x-siwa-audience", Keyword.fetch!(opts, :audience)}]
+        headers: headers
       ]
       |> put_connect_timeout(Keyword.get(opts, :connect_timeout_ms))
       |> put_receive_timeout(Keyword.get(opts, :receive_timeout_ms))
@@ -40,6 +45,15 @@ defmodule Siwa.AgentAuthPlug.BrokerClient do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp put_authorization(headers, key) when is_binary(key) do
+    case String.trim(key) do
+      "" -> headers
+      trimmed -> [{"authorization", "Bearer " <> trimmed} | headers]
+    end
+  end
+
+  defp put_authorization(headers, _missing), do: headers
 
   defp put_connect_timeout(request_opts, nil), do: request_opts
 

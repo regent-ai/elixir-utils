@@ -93,7 +93,9 @@ config :regent_agents,
 ```
 
 `origin` is the site's first origin as the SIWA service lists it for the
-audience, with no trailing slash.
+audience, with no trailing slash. Set `SIWA_SERVER_KEY` in the environment (or
+`server_key:` in `siwa: [...]`) so `http-verify` sends `authorization: Bearer
+<key>` for the site.
 
 A pairing box lists `RegentAgents.Harness.offered/0`. ChatGPT and Claude, the
 hosted runtimes, pair through the site's hosted connection (`regent_mcp_agents`)
