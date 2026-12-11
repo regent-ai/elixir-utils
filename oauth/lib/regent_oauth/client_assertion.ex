@@ -103,7 +103,7 @@ defmodule RegentOAuth.ClientAssertion do
          {:ok, key} <- key(keys, kid, alg),
          {:ok, claims} <- signed(assertion, alg, key),
          {:ok, jti, exp} <- claims(claims, name),
-         do: spend(client_id, jti, exp)
+         do: check(spend("client_assertion", client_id, jti, exp) == :ok, :assertion_replayed)
   end
 
   defp header(assertion) do
@@ -160,14 +160,21 @@ defmodule RegentOAuth.ClientAssertion do
   defp not_ahead?(time, now) when is_number(time), do: time <= now + @skew
   defp not_ahead?(_time, _now), do: false
 
+  @doc """
+  Spends a signed JWT's `jti` once for the client row `client_id`: `:ok`, or
+  `:replayed` when it was spent before. It is kept, until at least `exp`, as an
+  `oauth_tokens` row of `type` (`"client_assertion"` here, `"workload_grant"`
+  for `RegentOAuth.WorkloadGrant`) whose unique `value` refuses a second one
+  on every machine.
+  """
   # The row is never a credential: no query that reads codes or tokens selects
   # its type. Its `value` is a hash, so any `jti` fits the unique index.
-  defp spend(client_id, jti, exp) do
+  def spend(type, client_id, jti, exp) do
     now = DateTime.utc_now()
 
     row = %{
       id: Ecto.UUID.generate(),
-      type: "client_assertion",
+      type: type,
       value: RegentOAuth.hash_token(client_id <> ":" <> jti),
       client_id: client_id,
       sub: client_id,
@@ -178,7 +185,7 @@ defmodule RegentOAuth.ClientAssertion do
 
     case RegentOAuth.repo().insert_all(Token, [row], on_conflict: :nothing, log: false) do
       {1, _} -> :ok
-      {0, _} -> {:error, :assertion_replayed}
+      {0, _} -> :replayed
     end
   end
 end

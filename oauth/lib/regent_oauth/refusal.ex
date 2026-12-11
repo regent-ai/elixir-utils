@@ -68,6 +68,18 @@ defmodule RegentOAuth.Refusal do
     document_callbacks: "The client's document has no HTTPS redirect_uri on its own host.",
     document_client_name: "The client's document has a client_name that is not valid.",
     document_not_saved: "The client's document could not be recorded.",
+    # A Workload Authorization Grant's refusals (`RegentOAuth.WorkloadGrant`).
+    # An `invalid_grant` says who must act (draft-carleton-workload-authz-grant
+    # section 7); its warning alone names the check.
+    grant_assertion: "The assertion parameter is missing or too long.",
+    grant_resource: "The resource parameter must be this server's resource.",
+    grant_scope: "The scope is not within what this issuer's registration and grant allow.",
+    issuer_unavailable: "The issuer's keys could not be read just now.",
+    grant_unregistered:
+      "No registration here matches the grant's iss and aud_tenant. An administrator of this site must register the issuer, and the platform must send the aud_tenant it gives.",
+    grant_inactive:
+      "The account this issuer acts for is not active. An administrator of this site must act.",
+    grant_invalid: "The grant is not valid. The platform that signed it must correct it.",
     # Answer codes, for refusals whose reason stays out of the answer.
     invalid_grant: "The code or refresh token is not valid.",
     invalid_request: "A parameter is missing or not valid.",

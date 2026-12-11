@@ -7,9 +7,10 @@ defmodule RegentOAuth.Protocol do
   import Ecto.Query
   import RegentOAuth.Refusal, only: [check: 2]
   alias Boruta.Ecto.{Client, Token}
-  alias RegentOAuth.{ClientAssertion, ClientDocuments, Refusal}
+  alias RegentOAuth.{ClientAssertion, ClientDocuments, Refusal, WorkloadGrant}
 
   @behaviour Boruta.Oauth.TokenApplication
+  @jwt_bearer "urn:ietf:params:oauth:grant-type:jwt-bearer"
   @authorize_keys ~w(client_id redirect_uri response_type scope state resource code_challenge code_challenge_method)
   @assertion_keys ~w(client_assertion_type client_assertion)
   @token_keys ~w(client_id redirect_uri grant_type scope resource code code_verifier refresh_token) ++
@@ -81,6 +82,11 @@ defmodule RegentOAuth.Protocol do
       {:error, reason} -> Refusal.answer(conn, :register, 400, "invalid_client_metadata", reason)
     end
   end
+
+  # Boruta has no JWT bearer grant: a Workload Authorization Grant is checked
+  # by the package itself, and its token made by Boruta's token store.
+  defp dispatch(%{body_params: %{"grant_type" => @jwt_bearer}} = conn, :token),
+    do: WorkloadGrant.token(conn)
 
   defp dispatch(conn, :token) do
     params = conn.body_params

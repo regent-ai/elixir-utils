@@ -51,6 +51,17 @@ apps send. It changes no row and rewrites no table; each table is locked only
 while its definition changes, and a machine already serving fails each query it
 prepared before once per database connection, then prepares it again.
 
+A fifth runs version 5, for workload grants (below):
+
+```elixir
+use Ecto.Migration
+def up, do: RegentOAuth.Migration.V5.up()
+```
+
+It only adds: the `oauth_workload_issuers` table and a nullable `workload`
+column on `oauth_tokens`. Every token check reads that column, so it runs in the
+release step before a release with this version serves.
+
 None of these migrations needs the site's address: each code and token gets the
 configured issuer and resource written on it as it is issued
 (`RegentOAuth.bind/1`), and a row whose values differ from the running site's
@@ -74,7 +85,8 @@ limiter: a signed-in person's consent may read a published identity's address. B
 `revoke_connection/1`. They must run through the site's current-session and CSRF
 pipeline. All credential-bearing routes disable request logging. Add `code`,
 `code_verifier`, `access_token`, `refresh_token`, `client_secret`,
-`client_assertion` and `id_token` to Phoenix's filtered parameter names. Consent expires in ten minutes and is bound
+`client_assertion`, `assertion` and `id_token` to Phoenix's filtered parameter
+names. Consent expires in ten minutes and is bound
 to the account that saw it. App names are escaped and redirect URIs match exactly.
 
 Every refusal names its reason (`RegentOAuth.Refusal`). A JSON refusal keeps its
@@ -183,6 +195,73 @@ machine. An address that does not answer just now makes the request a 503
 `[:regent_oauth, :client_keys, :read]` reports
 `result: :ok | :refused | :unavailable`.
 
+## Workload grants
+
+An agent platform (Anthropic's Claude Platform, for one) can get a token for an
+account's agents without a person's consent each time, with a Workload
+Authorization Grant: the RFC 7523 JWT-bearer grant in the profile of
+draft-carleton-workload-authz-grant-02. Boruta has no such grant, so the package
+checks it (`RegentOAuth.WorkloadGrant`) and Boruta's token store makes and keeps
+the token. Server metadata lists
+`urn:ietf:params:oauth:grant-type:jwt-bearer` in `grant_types_supported` and
+`authorization_grant_profiles_supported: ["urn:ietf:params:oauth:grant-profile:wag"]`.
+
+A signed-in person first registers the platform's issuer for their own account,
+on a site page behind the session and CSRF pipeline, with
+`RegentOAuth.WorkloadIssuers`:
+
+- `register(subject, issuer, name, scopes)` takes the HTTPS issuer address
+  (port 443, no query or fragment, at most 255 bytes), a name of 1 to 100
+  characters and a non-empty list of the site's scopes. It answers
+  `{:ok, registration}` or `{:error, :subject | :issuer | :name | :scopes |
+  :client_not_saved}`. Each registration gets its own Boruta client (tokens
+  live five minutes, no grant of Boruta's) and a random `tenant`, which the
+  person gives the platform as the `aud_tenant` its grants must carry.
+- `list(subject)` answers the account's registrations, the most recent first.
+- `remove(subject, id)` deletes the registration, its client and every token it
+  issued, and answers `:ok` or `{:error, :not_found}`; its tokens stop
+  verifying at once.
+
+An account may register the same issuer more than once (one tenant each); a
+grant matches only the registration whose `issuer` equals its `iss` and whose
+`tenant` equals its `aud_tenant`. A grant without `aud_tenant` is refused.
+
+The platform posts `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+`assertion`, `resource` (this site's) and optionally `scope` to the token
+address, and nothing else: no `client_id` and no client authentication. The
+checks, in order: the parameters, the assertion's size (at most 4 KB) and
+header (an `alg` of RS256 or ES256, `typ` of `oauth-wag+jwt` as RFC 7515
+compares it, no `crit`), then the registration from `iss` and `aud_tenant`
+before any outbound read, then the resource, then the issuer's key, then the
+signature and claims, then the scope, then issuance. The key is read with
+`RegentHttp.Public` from `<issuer>/.well-known/openid-configuration`, whose
+`issuer` must be identical and whose `jwks_uri` must be HTTPS on port 443
+(`RegentOAuth.IssuerMetadata`, kept five minutes, a failed read a minute), then
+through `RegentOAuth.ClientKeys` as for client assertions; no key location in
+the assertion is ever used. The claims: `aud` is this server's issuer, alone or
+as the only item of a list; `exp` in the future; `iat` at most a minute ahead
+and `exp - iat` at most 300 seconds; `nbf`, when sent, not ahead; a `jti` of at
+most 256 bytes, spent once as an `oauth_tokens` row of type `workload_grant`;
+and a `sub` of at most 512 bytes. The scope is the requested one, else the
+grant's `scope` claim, else the registration's scopes, and must sit within the
+registration's scopes and within the claim when there is one.
+
+The token is a five-minute access token and nothing else: no refresh token. Its
+row's `sub` is the account that registered, `client_id` is the registration's
+client and `workload` is the grant's `sub`. Issuance takes the connection's
+lock and checks again that the registration exists and the account is active.
+
+A refused grant is `invalid_grant`, and its `error_description` says who must
+act: the site's administrator (`grant_unregistered`, no registration matches),
+the account (`grant_inactive`) or the platform (every other check). An issuer
+that does not answer just now is a 503 `temporarily_unavailable`; a refused
+resource is `invalid_target`, a refused scope `invalid_scope` and an unexpected
+parameter `invalid_request`. The warning names the check, such as
+`oauth refused endpoint=token reason=grant_replayed`. `[:regent_oauth,
+:issuer_metadata, :read]` reports `result: :ok | :refused | :unavailable`, and
+`[:regent_oauth, :workload_grant, :token]` reports
+`result: :issued | :refused | :unavailable`.
+
 It makes no provider HTTP call during a database transaction. Token
 exchange locks the actual credential row and commits before sending a response,
 so duplicate code or refresh requests cannot race through cached authority.
@@ -212,7 +291,9 @@ and is spent once.
 Resource servers call `RegentOAuth.verify/2` and map its verified subject to an
 existing product principal. A bearer grants only the configured scope; it must
 never be converted into a paired-agent or wallet actor. Keep anonymous reads
-anonymous. Subscription records retain only the token's database ID, client ID
+anonymous. The principal's `workload` is the grant's `sub` for a token from a
+workload grant and `nil` for a person's connection; such a token is live only
+while its registration exists. Subscription records retain only the token's database ID, client ID
 and owner, not the bearer. Cap their lifetime at the access token's expiry and
 call `RegentOAuth.live_token?/3` before each delivery. This rechecks stored scope,
 issuer, audience, expiry, revocation, client policy and current account authority.
@@ -223,7 +304,10 @@ cursor; an expired token cannot authorize delivery until it is refreshed.
 connected first, each with the day it connected (its oldest access token not yet
 revoked, as `17 Nov 2026`) and its Disconnect button. Disconnect revokes
 all of that account's access and refresh tokens for that client. It never grants
-access by another account's client ID. Native SIWA tools keep their own boundary.
+access by another account's client ID. A workload registration with a token not
+yet revoked is listed too, by its name; Disconnect revokes its current tokens,
+but only `WorkloadIssuers.remove/2` stops it issuing new ones. Native SIWA tools
+keep their own boundary.
 
 Feature flags default off. Building and local verification do not authorize
 publishing, production migrations, live sign-in changes, money tests or Points.

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The token address accepts a Workload Authorization Grant (RFC 7523's
+  JWT-bearer grant, draft-carleton-workload-authz-grant-02), as Anthropic's
+  Claude Platform sends for an account's agents. A signed-in person registers
+  the platform's issuer for their account (`RegentOAuth.WorkloadIssuers`:
+  `register/4`, `list/1`, `remove/2`) and gives the platform the registration's
+  `tenant` as its `aud_tenant`. A grant that matches a registration by `iss` and
+  `aud_tenant`, is signed by a key from the issuer's published metadata
+  (`RegentOAuth.IssuerMetadata`), is addressed to this server, lives at most 300
+  seconds and has a `jti` not seen before gets a five-minute access token and no
+  refresh token (`RegentOAuth.WorkloadGrant`). Its row's `sub` is the account,
+  `client_id` the registration's own client, and the new `workload` column the
+  grant's `sub`. `RegentOAuth.verify/3` adds `workload` to the principal (`nil`
+  for a person's connection), and such a token stops verifying once its
+  registration is removed. Server metadata lists the grant type and
+  `authorization_grant_profiles_supported`. A refusal's description says who
+  must act. `RegentOAuth.ClientAssertion.spend/4` is public for the grant's
+  `jti`. Sites add a migration calling `RegentOAuth.Migration.V5.up()` (adds
+  `oauth_workload_issuers` and `oauth_tokens.workload`; every token check reads
+  it, so it runs before the bump serves), add `assertion` to Phoenix's filtered
+  parameter names, and build the registration page; nothing else changes for a
+  site that does not.
+
 - The tests and their database are gone (19 Nov 2026). `mix check` compiles with
   warnings as errors and checks formatting.
 

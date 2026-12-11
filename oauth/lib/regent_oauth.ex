@@ -4,6 +4,9 @@ defmodule RegentOAuth do
 
   The site supplies a verified Privy subject, its existing account checks, its
   schema and the permitted scopes. Boruta owns codes, tokens, PKCE and refresh.
+  An account may also trust a workload issuer (`RegentOAuth.WorkloadIssuers`),
+  whose agents get five-minute tokens for it with a Workload Authorization
+  Grant (`RegentOAuth.WorkloadGrant`).
   A provider instance issues for exactly one fixed resource: authorize and token
   requests must name it, and the resource server refuses any other audience.
   Opaque tokens are issuer-bound to this provider's own database schema.
@@ -157,7 +160,10 @@ defmodule RegentOAuth do
   its client id (`RegentOAuth.ClientDocuments`), or registers itself (DCR).
   A published identity may authenticate with nothing (`none`) or with an
   assertion signed by its own key (`private_key_jwt`,
-  `RegentOAuth.ClientAssertion`); a registered app uses `none`.
+  `RegentOAuth.ClientAssertion`); a registered app uses `none`. An agent of a
+  registered workload issuer presents a Workload Authorization Grant
+  (`RegentOAuth.WorkloadGrant`), the JWT bearer grant with the
+  `urn:ietf:params:oauth:grant-profile:wag` profile.
   """
   def server_metadata do
     methods = ["none", "private_key_jwt"]
@@ -170,7 +176,12 @@ defmodule RegentOAuth do
       registration_endpoint: issuer() <> "/oauth/register",
       revocation_endpoint: issuer() <> "/oauth/revoke",
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "refresh_token"],
+      grant_types_supported: [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer"
+      ],
+      authorization_grant_profiles_supported: ["urn:ietf:params:oauth:grant-profile:wag"],
       token_endpoint_auth_methods_supported: methods,
       token_endpoint_auth_signing_alg_values_supported: algorithms,
       revocation_endpoint_auth_methods_supported: methods,
@@ -194,8 +205,9 @@ defmodule RegentOAuth do
          {:ok, _} <- Boruta.Oauth.Authorization.AccessToken.authorize(value: bearer),
          %Token{} = token <-
            repo().get_by(Token, [value: hash_token(bearer), type: "access_token"], log: false),
-         true <- live?(token) and required_scope in String.split(token.scope) do
-      {:ok, principal(token)}
+         true <- required_scope in String.split(token.scope),
+         {:ok, workload} <- live(token) do
+      {:ok, principal(token, workload)}
     else
       _ -> {:error, :unauthorized}
     end
@@ -214,12 +226,14 @@ defmodule RegentOAuth do
   def live_token?(id, subject, client_id) do
     enabled?() and
       case repo().get(Token, id, log: false) do
-        %Token{sub: ^subject, client_id: ^client_id} = token -> live?(token)
+        %Token{sub: ^subject, client_id: ^client_id} = token -> match?({:ok, _}, live(token))
         _ -> false
       end
   end
 
-  defp live?(%Token{
+  # `{:ok, workload}` for a live token, the agent it was issued to or `nil`
+  # for one a person approved; otherwise `:error`.
+  defp live(%Token{
          id: id,
          type: "access_token",
          revoked_at: nil,
@@ -229,13 +243,25 @@ defmodule RegentOAuth do
          client_id: client_id
        })
        when is_binary(subject) and is_integer(expires_at) do
-    bound?(id) and expires_at > System.system_time(:second) and
-      valid_scopes?(granted) and
-      site().active_subject?(subject) and
-      public_client?(repo().get(Client, client_id, log: false))
+    with {:ok, workload} <- bound_workload(id),
+         true <-
+           expires_at > System.system_time(:second) and valid_scopes?(granted) and
+             site().active_subject?(subject) and issuing_client?(workload, client_id, subject) do
+      {:ok, workload}
+    else
+      _ -> :error
+    end
   end
 
-  defp live?(_), do: false
+  defp live(_), do: :error
+
+  # A person's token is live only under a public PKCE client; an agent's only
+  # while the workload issuer registration it was issued under remains.
+  defp issuing_client?(nil, client_id, _subject),
+    do: public_client?(repo().get(Client, client_id, log: false))
+
+  defp issuing_client?(workload, client_id, subject) when is_binary(workload),
+    do: RegentOAuth.WorkloadIssuers.registered?(client_id, subject)
 
   @doc """
   Write this provider's issuer and resource on the stored code or token `id`,
@@ -261,15 +287,23 @@ defmodule RegentOAuth do
   end
 
   @doc "Check the issuer and audience written on the code or token at issuance."
-  def bound?(id) do
-    repo().exists?(
+  def bound?(id), do: match?({:ok, _workload}, bound_workload(id))
+
+  # The `workload` of a code or token bound to this provider, `nil` unless an
+  # agent's grant issued it; `:error` when it is not bound here.
+  defp bound_workload(id) do
+    query =
       from(t in "oauth_tokens",
         where:
           t.id == type(^id, :binary_id) and t.oauth_issuer == ^issuer() and
-            t.mcp_resource == ^resource()
-      ),
-      log: false
-    )
+            t.mcp_resource == ^resource(),
+        select: t.workload
+      )
+
+    case repo().all(query, log: false) do
+      [workload] -> {:ok, workload}
+      [] -> :error
+    end
   end
 
   defp public_client?(%Client{confidential: false, pkce: true, supported_grant_types: types}) do
@@ -279,10 +313,11 @@ defmodule RegentOAuth do
 
   defp public_client?(_), do: false
 
-  defp principal(token) do
+  defp principal(token, workload) do
     %{
       token_id: token.id,
       subject: token.sub,
+      workload: workload,
       client_id: token.client_id,
       expires_at: DateTime.from_unix!(token.expires_at),
       resource: resource(),
