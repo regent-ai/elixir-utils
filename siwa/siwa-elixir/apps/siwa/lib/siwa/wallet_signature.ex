@@ -28,6 +28,8 @@ defmodule Siwa.WalletSignature do
   @erc6492_suffix :binary.copy(<<0x64, 0x92>>, 16)
   # Multicall3, at the same address on every chain.
   @multicall3 "0xca11bde05977b3631167028862be2a173976ca11"
+  # Cap every eth_call to 2,000,000 gas to bound RPC execution cost.
+  @eth_call_gas_limit "0x1e8480"
   @address ~r/\A0x[0-9a-fA-F]{40}\z/
 
   @typedoc """
@@ -99,11 +101,65 @@ defmodule Siwa.WalletSignature do
 
   defp check(wallet, digest, bytes, opts) do
     case erc6492_unwrap(bytes) do
-      {:ok, deployment, inner} -> ask_wallet(wallet, digest, inner, [deployment], :erc6492, opts)
-      :not_wrapped -> key_or_wallet(wallet, digest, bytes, opts)
-      :error -> {:error, :signature_invalid}
+      {:ok, {factory, _calldata} = deployment, inner} ->
+        verify_erc6492(wallet, digest, factory, deployment, inner, opts)
+
+      :not_wrapped ->
+        key_or_wallet(wallet, digest, bytes, opts)
+
+      :error ->
+        {:error, :signature_invalid}
     end
   end
+
+  defp verify_erc6492(wallet, digest, factory, deployment, inner, opts) do
+    if String.downcase(hex(factory)) == String.downcase(@multicall3) do
+      {:error, :signature_invalid}
+    else
+      case wallet_deployed?(wallet, opts) do
+        {:ok, true} ->
+          ask_wallet(wallet, digest, inner, [], :erc1271, opts)
+
+        {:ok, false} ->
+          ask_wallet(wallet, digest, inner, [deployment], :erc6492, opts)
+
+        {:error, reason} ->
+          {:error, {:lookup_failed, reason}}
+      end
+    end
+  end
+
+  defp wallet_deployed?(wallet, opts) do
+    case RPCClient.call(
+           Keyword.get(opts, :rpc_url, ""),
+           "eth_getCode",
+           [hex(wallet), "latest"],
+           Keyword.take(opts, [:finch, :timeout_ms])
+         ) do
+      {:ok, code} when is_binary(code) ->
+        parse_code_deployed(String.trim(code))
+
+      {:ok, _other} ->
+        {:error, :invalid_rpc_response}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp parse_code_deployed(""), do: {:ok, false}
+  defp parse_code_deployed("0x"), do: {:ok, false}
+  defp parse_code_deployed("0X"), do: {:ok, false}
+
+  defp parse_code_deployed("0x" <> hex_code) when rem(byte_size(hex_code), 2) == 0 do
+    case Base.decode16(hex_code, case: :mixed) do
+      {:ok, bytes} -> {:ok, byte_size(bytes) > 0}
+      :error -> {:error, :invalid_rpc_response}
+    end
+  end
+
+  defp parse_code_deployed("0X" <> hex_code), do: parse_code_deployed("0x" <> hex_code)
+  defp parse_code_deployed(_other), do: {:error, :invalid_rpc_response}
 
   defp key_or_wallet(wallet, digest, bytes, opts) do
     case EvmPersonalSign.recover_address(digest, hex(bytes)) do
@@ -156,7 +212,7 @@ defmodule Siwa.WalletSignature do
   defp ask_wallet(wallet, digest, signature, deployments, method, opts) do
     check = @is_valid_signature <> digest <> word(64) <> dynamic_bytes(signature)
     data = @aggregate3 <> aggregate3_arguments(deployments ++ [{wallet, check}])
-    call = %{"to" => @multicall3, "data" => hex(data)}
+    call = %{"to" => @multicall3, "data" => hex(data), "gas" => @eth_call_gas_limit}
 
     with {:ok, result} <-
            RPCClient.call(

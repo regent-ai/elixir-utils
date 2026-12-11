@@ -103,8 +103,11 @@ defmodule Siwa.HybridRequestAuth do
   - `:high_water_alg_versions` (optional map `%{"mldsa65" => "mldsa65@v1"}`)
   - `:pq_public_key` (raw 1,952-byte `ML-DSA-65` public key bound to `pq_key_id`)
   - `:expected_pq_key_id` (optional expected `x-siwa-pq-key-id`)
+  - `:expected_key_id` (optional expected classical `sig1` `keyid`; always bound to `x-agent-key-id`)
   - `:expected_wallet` (required for `:ecc_only` / `:hybrid_both`)
   - `:expected_chain_id` (optional chain binding check)
+  - `:audience` (optional audience bound into the replay key; falls back to `@authority`)
+  - `:body_digest` (optional verified body digest bound into the replay key)
   - `:authorities` (list of allowed `@authority` hosts)
   - `:registry` (algorithm deprecation/retirement schedule, defaults to `AlgorithmPolicy.default_registry/0`)
   - `:now` (`DateTime.t()`, defaults to `DateTime.utc_now()`)
@@ -132,7 +135,7 @@ defmodule Siwa.HybridRequestAuth do
          :ok <- verify_body_digest(request),
          {:ok, verification} <-
            verify_for_policy(effective, request, inputs, sigs, now, opts),
-         :ok <- consume_hybrid_replay(request, inputs, sigs, opts) do
+         :ok <- consume_hybrid_replay(request, inputs, opts) do
       {:ok,
        Map.merge(verification, %{
          effective_policy: effective,
@@ -362,6 +365,7 @@ defmodule Siwa.HybridRequestAuth do
 
   defp verify_ecc_part(request, sig1, sig1_bytes, opts) do
     with {:ok, wallet} <- fetch_binary(opts, :expected_wallet, :signature_invalid),
+         :ok <- ensure_sig1_key_id(sig1, request.headers, opts),
          true <- (sig1.alg || "evm-eip191") == "evm-eip191" || {:error, :pq_algorithm_unsupported},
          base <- build_signing_base(request, request.headers, sig1.components, sig1.raw_params),
          hex_sig <- "0x" <> Base.encode16(sig1_bytes, case: :lower) do
@@ -380,6 +384,25 @@ defmodule Siwa.HybridRequestAuth do
           {:error, {:lookup_failed, _}} -> {:error, :signature_lookup_failed}
         end
       end
+    end
+  end
+
+  defp ensure_sig1_key_id(sig1, headers, opts) do
+    header_key_id = Map.get(headers, @key_id_header)
+    expected_key_id = Keyword.get(opts, :expected_key_id)
+
+    cond do
+      not is_binary(header_key_id) or header_key_id == "" ->
+        {:error, :signature_key_id_mismatch}
+
+      sig1.keyid != header_key_id ->
+        {:error, :signature_key_id_mismatch}
+
+      is_binary(expected_key_id) and sig1.keyid != expected_key_id ->
+        {:error, :signature_key_id_mismatch}
+
+      true ->
+        :ok
     end
   end
 
@@ -407,6 +430,7 @@ defmodule Siwa.HybridRequestAuth do
          {header_ts, ""} <- Integer.parse(String.trim(ts)) do
       cond do
         header_ts != parsed.created -> {:error, :timestamp_mismatch}
+        parsed.expires - parsed.created > tol -> {:error, :request_lifetime_too_long}
         parsed.created > now_s + tol -> {:error, :request_not_yet_valid}
         parsed.created < now_s - tol -> {:error, :request_too_old}
         parsed.expires <= now_s -> {:error, :request_expired}
@@ -428,7 +452,7 @@ defmodule Siwa.HybridRequestAuth do
 
   defp verify_body_digest(_request), do: :ok
 
-  defp consume_hybrid_replay(request, inputs, sigs, opts) do
+  defp consume_hybrid_replay(request, inputs, opts) do
     case Keyword.get(opts, :replay_store) do
       nil ->
         :ok
@@ -436,14 +460,24 @@ defmodule Siwa.HybridRequestAuth do
       store ->
         primary = Map.get(inputs, "sig2") || Map.fetch!(inputs, "sig1")
 
+        wallet =
+          (Keyword.get(opts, :expected_wallet) || Map.get(request.headers, @wallet_header) || "")
+          |> String.downcase()
+
+        chain_id = replay_chain_id(request.headers, opts)
+        aud = Keyword.get(opts, :audience) || request.authority || ""
+        body_digest = replay_body_digest(request, opts)
+
         hash_input =
           Jason.encode!([
             "siwa_v3",
-            Map.get(request.headers, @wallet_header) || "",
-            Map.get(request.headers, @pq_key_id_header) || "",
+            wallet,
+            chain_id,
+            aud,
             primary.nonce,
-            Base.encode64(Map.get(sigs, "sig1", "")),
-            Base.encode64(Map.get(sigs, "sig2", ""))
+            String.upcase(request.method),
+            request.path,
+            body_digest
           ])
 
         key = "h1:" <> (:crypto.hash(:sha256, hash_input) |> Base.encode16(case: :lower))
@@ -453,6 +487,29 @@ defmodule Siwa.HybridRequestAuth do
           mod when is_atom(mod) -> mod.consume(key, primary.expires)
         end
     end
+  end
+
+  defp replay_chain_id(headers, opts) do
+    case Keyword.get(opts, :expected_chain_id) do
+      id when is_integer(id) ->
+        id
+
+      _ ->
+        raw = Map.get(headers, @chain_header, "")
+
+        case Integer.parse(String.trim(raw)) do
+          {id, ""} -> id
+          _ -> raw
+        end
+    end
+  end
+
+  defp replay_body_digest(request, opts) do
+    raw = Keyword.get(opts, :body_digest) || Map.get(request.headers, @body_component)
+
+    if raw in [nil, "", RequestAuth.content_digest_for_body("")],
+      do: "",
+      else: raw
   end
 
   # --- RFC 9421 dictionary parsing ---

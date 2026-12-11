@@ -4,6 +4,9 @@ defmodule Siwa.EvmPersonalSign do
   """
 
   @personal_prefix "\x19Ethereum Signed Message:\n"
+  # secp256k1 curve order n and EIP-2 canonical low-s upper bound floor(n / 2).
+  @secp256k1_n 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+  @secp256k1_half_n 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0
 
   @type address :: String.t()
   @type error ::
@@ -87,7 +90,9 @@ defmodule Siwa.EvmPersonalSign do
   @spec compact_signature(binary()) :: {:ok, {binary(), 0 | 1}} | {:error, error()}
   def compact_signature(signature) do
     with {:ok, bytes} <- signature_bytes(signature),
-         <<compact::binary-size(64), v>> <- bytes,
+         <<r::unsigned-big-256, s::unsigned-big-256, v>> <- bytes,
+         <<compact::binary-size(64), _v>> <- bytes,
+         :ok <- validate_canonical_rs(r, s),
          {:ok, recovery_id} <- recovery_id(v) do
       {:ok, {compact, recovery_id}}
     else
@@ -104,9 +109,14 @@ defmodule Siwa.EvmPersonalSign do
     |> then(&("0x" <> Base.encode16(&1, case: :lower)))
   end
 
+  defp validate_canonical_rs(r, s)
+       when r > 0 and r < @secp256k1_n and s > 0 and s <= @secp256k1_half_n,
+       do: :ok
+
+  defp validate_canonical_rs(_r, _s), do: {:error, :invalid_signature}
+
   defp recovery_id(v) when v in [0, 1], do: {:ok, v}
   defp recovery_id(v) when v in [27, 28], do: {:ok, v - 27}
-  defp recovery_id(v) when v >= 35, do: {:ok, rem(v - 35, 2)}
   defp recovery_id(_value), do: {:error, :invalid_recovery_id}
 
   defp private_key_bytes("0x" <> hex) when byte_size(hex) == 64 do
